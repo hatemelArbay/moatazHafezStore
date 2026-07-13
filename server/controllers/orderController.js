@@ -1,22 +1,15 @@
 const { body } = require("express-validator");
-const Product = require("../models/Product");
-const PromoCode = require("../models/PromoCode");
-const Customer = require("../models/Customer");
 const Order = require("../models/Order");
 const db = require("../db/pool");
 const { withTransaction } = require("../db/transaction");
 const asyncHandler = require("../utils/asyncHandler");
 const { badRequest, notFound } = require("../utils/httpError");
-const { activePrice, roundMoney } = require("../utils/money");
 const env = require("../config/env");
 const {
-  createHostedCheckout,
-  callbackUrl: paymobCallbackUrl,
   paymentStatus,
   providerIds,
-  validatePaymobHmac,
-  webhookUrl: paymobWebhookUrl,
 } = require("../services/paymobService");
+const { createCheckoutOrder } = require("../services/checkoutService");
 const {
   sendOrderCreatedEmails,
   sendOwnerPurchaseEmailIfNeeded,
@@ -65,131 +58,19 @@ const checkoutValidation = [
   body("payment_method").optional().isIn(["paymob", "instapay", "vodafone_cash"]),
 ];
 
-function generateOrderNumber() {
-  return `MH-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 900 + 100)}`;
-}
-
-async function buildOrderTotals(items, promoCode, client) {
-  const normalized = [];
-  let subtotal = 0;
-
-  for (const item of items) {
-    const product = await Product.findById(item.product_id || item.id, client);
-    if (!product || product.status !== "active") {
-      throw badRequest("One or more products are unavailable.");
-    }
-    const quantity = Math.max(1, Number(item.quantity || 1));
-    const unitPrice = activePrice(product);
-    const lineTotal = roundMoney(unitPrice * quantity);
-    subtotal = roundMoney(subtotal + lineTotal);
-    normalized.push({ product, quantity, unitPrice, lineTotal });
-  }
-
-  let promo = null;
-  let discount = 0;
-  if (promoCode) {
-    promo = await PromoCode.findByCode(promoCode, client);
-    const promoResult = PromoCode.validatePromo(promo, subtotal);
-    if (!promoResult.valid) throw badRequest(promoResult.message);
-    discount = promoResult.discount;
-  }
-
-  return {
-    items: normalized,
-    promo,
-    subtotal,
-    discount,
-    total: roundMoney(Math.max(0, subtotal - discount)),
-  };
-}
-
 const checkout = asyncHandler(async (req, res) => {
-  const customerInput = req.body.customer;
   const paymentMethod = req.body.payment_method || "paymob";
-
-  const created = await withTransaction(async (client) => {
-    const customer = await Customer.createOrUpdateGuest(customerInput, client);
-    const totals = await buildOrderTotals(req.body.items, req.body.promo_code, client);
-    const orderNumber = generateOrderNumber();
-    const status = paymentMethod === "paymob" ? "initiated" : "pending";
-
-    const orderResult = await client.query(
-      `INSERT INTO orders
-        (order_number, customer_id, customer_name, customer_email, customer_phone, city, address, notes,
-         payment_method, payment_status, order_status, subtotal, discount, total, promo_code_id, promo_code)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-       RETURNING *`,
-      [
-        orderNumber,
-        customer.id,
-        customerInput.name,
-        customerInput.email,
-        customerInput.phone,
-        customerInput.city || null,
-        customerInput.address || null,
-        req.body.notes || null,
-        paymentMethod,
-        status,
-        status,
-        totals.subtotal,
-        totals.discount,
-        totals.total,
-        totals.promo?.id || null,
-        totals.promo?.code || null,
-      ],
-    );
-
-    const order = orderResult.rows[0];
-    for (const item of totals.items) {
-      await client.query(
-        `INSERT INTO order_items
-          (order_id, product_id, product_name, quantity, unit_price, discount_price, total, download_link_snapshot, ebook_file_path_snapshot)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [
-          order.id,
-          item.product.id,
-          item.product.name,
-          item.quantity,
-          item.product.price,
-          item.product.discount_price,
-          item.lineTotal,
-          item.product.download_link,
-          item.product.ebook_file_path,
-        ],
-      );
-    }
-
-    if (totals.promo) await PromoCode.upsertUsage(totals.promo.id, client);
-    return { order: Order.mapOrder(order), customer, items: totals.items.map((item) => ({
-      product_name: item.product.name,
-      quantity: item.quantity,
-      total: item.lineTotal,
-    })) };
-  });
-
-  let paymentUrl = null;
   if (paymentMethod === "paymob") {
-    const checkoutSession = await createHostedCheckout(created.order, created.customer, created.items);
-    await db.query(
-      "UPDATE orders SET paymob_order_id=$1, paymob_payment_key=$2 WHERE id=$3",
-      [checkoutSession.providerOrderId, checkoutSession.paymentKey, created.order.id],
-    );
-    logPaymob("hosted checkout created", {
-      orderId: created.order.id,
-      orderNumber: created.order.order_number,
-      providerOrderId: checkoutSession.providerOrderId,
-      expectedRedirectUrl: paymobCallbackUrl(),
-      expectedWebhookUrl: paymobWebhookUrl(),
-    });
-    paymentUrl = checkoutSession.paymentUrl;
-  } else {
-    await sendOrderCreatedEmails(created.order.id);
+    throw badRequest("Use /api/payments/paymob/create-intention for Paymob checkout.");
   }
+
+  const created = await createCheckoutOrder(req.body, paymentMethod);
+  await sendOrderCreatedEmails(created.order.id);
 
   res.status(201).json({
     success: true,
-    message: paymentUrl ? "Order created. Redirect to payment." : "Order created. Awaiting manual payment confirmation.",
-    data: { order: created.order, payment_url: paymentUrl },
+    message: "Order created. Awaiting manual payment confirmation.",
+    data: { order: created.order },
   });
 });
 
@@ -199,6 +80,11 @@ async function findOrderFromPaymobPayload(payload) {
 
   if (ids.providerOrderId) {
     const { rows } = await db.query("SELECT * FROM orders WHERE paymob_order_id=$1", [String(ids.providerOrderId)]);
+    return Order.mapOrder(rows[0]);
+  }
+
+  if (ids.intentionId) {
+    const { rows } = await db.query("SELECT * FROM orders WHERE paymob_intention_id=$1", [String(ids.intentionId)]);
     return Order.mapOrder(rows[0]);
   }
 
@@ -238,9 +124,17 @@ async function recordPayment(order, payload, status, client = db) {
            ELSE $2
          END,
          paymob_order_id=COALESCE($3, paymob_order_id),
-         paymob_transaction_id=COALESCE($4, paymob_transaction_id)
-     WHERE id=$5 RETURNING *`,
-    [paymentStatusValue, orderStatusValue, ids.providerOrderId ? String(ids.providerOrderId) : null, ids.providerTransactionId ? String(ids.providerTransactionId) : null, order.id],
+         paymob_transaction_id=COALESCE($4, paymob_transaction_id),
+         paymob_intention_id=COALESCE($5, paymob_intention_id)
+     WHERE id=$6 RETURNING *`,
+    [
+      paymentStatusValue,
+      orderStatusValue,
+      ids.providerOrderId ? String(ids.providerOrderId) : null,
+      ids.providerTransactionId ? String(ids.providerTransactionId) : null,
+      ids.intentionId ? String(ids.intentionId) : null,
+      order.id,
+    ],
   );
 
   const paymentValues = [
@@ -303,87 +197,6 @@ async function completePaymobOrder(order, payload, source) {
   return { status, ...result };
 }
 
-const paymobCallback = asyncHandler(async (req, res) => {
-  const payload = { ...req.query, ...req.body };
-  logPaymob("callback received", compactPaymobDetails(payload));
-  const order = await findOrderFromPaymobPayload(payload);
-  if (!order) throw notFound("Order not found.");
-
-  if (!validatePaymobHmac(payload)) {
-    logPaymob("callback HMAC validation failed", compactPaymobDetails(payload));
-    throw badRequest("Invalid Paymob signature.");
-  }
-
-  const { status, updatedOrder, links } = await completePaymobOrder(order, payload, "callback");
-  if (status === "paid") {
-    const redirectUrl = buildSuccessRedirect(updatedOrder, links);
-    logPaymob("redirecting successful callback", {
-      orderId: updatedOrder.id,
-      orderNumber: updatedOrder.order_number,
-      redirectUrl,
-    });
-    return res.redirect(redirectUrl);
-  }
-  if (status === "pending") {
-    const redirectUrl = clientUrl(`/checkout?pending=${encodeURIComponent(order.order_number)}`);
-    logPaymob("redirecting pending callback", { orderId: order.id, redirectUrl });
-    return res.redirect(redirectUrl);
-  }
-  const redirectUrl = clientUrl(`/checkout?failed=${encodeURIComponent(order.order_number)}`);
-  logPaymob("redirecting failed callback", { orderId: order.id, redirectUrl });
-  return res.redirect(redirectUrl);
-});
-
-const paymobFinalize = asyncHandler(async (req, res) => {
-  const payload = req.body || {};
-  logPaymob("frontend finalize received", compactPaymobDetails(payload));
-  const order = await findOrderFromPaymobPayload(payload);
-  if (!order) throw notFound("Order not found.");
-
-  if (!validatePaymobHmac(payload)) {
-    logPaymob("frontend finalize HMAC validation failed", compactPaymobDetails(payload));
-    throw badRequest("Invalid Paymob signature.");
-  }
-
-  const { status, updatedOrder, links } = await completePaymobOrder(order, payload, "frontend-finalize");
-  if (status === "paid") {
-    const redirectUrl = buildSuccessRedirect(updatedOrder, links);
-    logPaymob("frontend finalize redirect ready", {
-      orderId: updatedOrder.id,
-      orderNumber: updatedOrder.order_number,
-      redirectUrl,
-    });
-    return res.json({ success: true, data: { redirect_url: redirectUrl } });
-  }
-
-  if (status === "pending") {
-    return res.json({
-      success: true,
-      data: { redirect_url: clientUrl(`/checkout?pending=${encodeURIComponent(order.order_number)}`) },
-    });
-  }
-
-  return res.json({
-    success: true,
-    data: { redirect_url: clientUrl(`/checkout?failed=${encodeURIComponent(order.order_number)}`) },
-  });
-});
-
-const paymobWebhook = asyncHandler(async (req, res) => {
-  const payload = req.body;
-  logPaymob("webhook received", compactPaymobDetails(payload));
-  const order = await findOrderFromPaymobPayload(payload);
-  if (!order) throw notFound("Order not found.");
-  if (!validatePaymobHmac(payload)) {
-    logPaymob("webhook HMAC validation failed", compactPaymobDetails(payload));
-    throw badRequest("Invalid Paymob signature.");
-  }
-
-  const { status, updatedOrder } = await completePaymobOrder(order, payload, "webhook");
-  logPaymob("webhook processed", { orderId: updatedOrder.id, orderNumber: updatedOrder.order_number, status });
-  res.json({ success: true });
-});
-
 const listOrders = asyncHandler(async (req, res) => {
   res.json({ success: true, data: await Order.list({ search: req.query.search, status: req.query.status }) });
 });
@@ -438,14 +251,12 @@ const dashboardStats = asyncHandler(async (req, res) => {
 module.exports = {
   checkoutValidation,
   checkout,
-  paymobCallback,
-  paymobFinalize,
-  paymobWebhook,
   listOrders,
   getOrder,
   updateOrderStatus,
   dashboardStats,
   recordPayment,
   completePaymobOrder,
+  findOrderFromPaymobPayload,
   buildSuccessRedirect,
 };

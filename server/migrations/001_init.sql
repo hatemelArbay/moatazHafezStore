@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS orders (
   promo_code VARCHAR(80),
   paymob_order_id VARCHAR(120),
   paymob_transaction_id VARCHAR(180),
+  paymob_intention_id VARCHAR(180),
   paymob_payment_key TEXT,
   download_email_sent BOOLEAN NOT NULL DEFAULT false,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

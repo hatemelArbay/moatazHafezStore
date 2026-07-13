@@ -3,9 +3,9 @@ const dotenv = require("dotenv");
 
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
 
-const requiredInProduction = ["DATABASE_URL", "JWT_SECRET", "API_URL", "CLIENT_URL"];
+const requiredInProduction = ["DATABASE_URL", "JWT_SECRET", "BACKEND_URL", "FRONTEND_URL"];
 const port = process.env.PORT || 5051;
-const apiUrl = process.env.API_URL || `http://localhost:${port}`;
+const apiUrl = process.env.BACKEND_URL || process.env.API_URL || `http://localhost:${port}`;
 const smtpPort = Number(process.env.SMTP_PORT || 587);
 const smtpSecure = process.env.SMTP_SECURE
   ? String(process.env.SMTP_SECURE).toLowerCase() === "true"
@@ -25,7 +25,7 @@ if (process.env.NODE_ENV === "production") {
 module.exports = {
   env: process.env.NODE_ENV || "development",
   port,
-  clientUrl: process.env.CLIENT_URL || "http://localhost:3000",
+  clientUrl: process.env.FRONTEND_URL || process.env.CLIENT_URL || "http://localhost:3000",
   apiUrl,
   databaseUrl: process.env.DATABASE_URL || "postgres://postgres:postgres@localhost:5432/moataz_store",
   databaseSsl: String(process.env.DATABASE_SSL || process.env.PGSSLMODE || "").toLowerCase(),
@@ -53,13 +53,12 @@ module.exports = {
   },
   paymob: {
     baseUrl: process.env.PAYMOB_BASE_URL || "https://accept.paymob.com",
-    apiKey: process.env.PAYMOB_API_KEY || "",
+    secretKey: process.env.PAYMOB_SECRET_KEY || "",
+    publicKey: process.env.PAYMOB_PUBLIC_KEY || "",
     integrationId: process.env.PAYMOB_INTEGRATION_ID || "",
-    iframeId: process.env.PAYMOB_IFRAME_ID || "",
     hmacSecret: process.env.PAYMOB_HMAC_SECRET || "",
-    currency: process.env.PAYMOB_CURRENCY || "EGP",
-    country: process.env.PAYMOB_COUNTRY || "EG",
-    paymentKeyExpiration: Number(process.env.PAYMOB_PAYMENT_KEY_EXPIRATION || 3600),
+    currency: "EGP",
+    country: "EG",
   },
   cloudinary: {
     cloudName: process.env.CLOUDINARY_CLOUD_NAME,

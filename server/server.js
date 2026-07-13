@@ -11,6 +11,7 @@ const contactRoutes = require("./routes/contactRoutes");
 const downloadRoutes = require("./routes/downloadRoutes");
 const faqRoutes = require("./routes/faqRoutes");
 const orderRoutes = require("./routes/orderRoutes");
+const paymentRoutes = require("./routes/paymentRoutes");
 const productRoutes = require("./routes/productRoutes");
 const promoCodeRoutes = require("./routes/promoCodeRoutes");
 const purchaseRoutes = require("./routes/purchaseRoutes");
@@ -18,6 +19,7 @@ const settingsRoutes = require("./routes/settingsRoutes");
 const testimonialRoutes = require("./routes/testimonialRoutes");
 const uploadRoutes = require("./routes/uploadRoutes");
 const { startCleanupWorker } = require("./services/productAssetService");
+const { startSupabaseKeepAliveWorker } = require("./services/supabaseKeepAliveService");
 
 const app = express();
 
@@ -63,6 +65,7 @@ app.use("/api/contact", contactRoutes);
 app.use("/api/downloads", downloadRoutes);
 app.use("/api/faqs", faqRoutes);
 app.use("/api/orders", orderRoutes);
+app.use("/api/payments", paymentRoutes);
 app.use("/api/products", productRoutes);
 app.use("/api/promocodes", promoCodeRoutes);
 app.use("/api/purchase", purchaseRoutes);
@@ -76,6 +79,7 @@ app.use(errorHandler);
 const server = app.listen(env.port, () => {
   console.log(`Server running on port ${env.port}`);
   startCleanupWorker();
+  startSupabaseKeepAliveWorker();
 });
 
 server.on("error", (error) => {

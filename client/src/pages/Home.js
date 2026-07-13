@@ -421,7 +421,7 @@ export default function Home() {
             </div>
             <div className="social-line">
               <span><a href="https://www.instagram.com/moatazhafez.mh/" target="_blank" rel="noreferrer">Instagram</a></span>
-              <span> <a href="" target="_blank" rel="noreferrer"> TikTok</a></span>
+              <span> <a href="https://www.tiktok.com/@moatazhafez_mh" target="_blank" rel="noreferrer"> TikTok</a></span>
             </div>
           </motion.div>
         </div>

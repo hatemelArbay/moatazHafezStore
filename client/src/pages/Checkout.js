@@ -87,7 +87,10 @@ export default function Checkout() {
 
     setLoading(true);
     try {
-      const response = await apiRequest("/api/orders/checkout", {
+      const endpoint = form.payment_method === "paymob"
+        ? "/api/payments/paymob/create-intention"
+        : "/api/orders/checkout";
+      const response = await apiRequest(endpoint, {
         method: "POST",
         body: {
           customer: {
@@ -104,9 +107,10 @@ export default function Checkout() {
         },
       });
       cart.clear();
-      if (response.data.payment_url) {
+      const checkoutUrl = response.data.checkout_url || response.data.payment_url;
+      if (checkoutUrl) {
         toast?.show("Redirecting to secure payment.");
-        window.location.href = response.data.payment_url;
+        window.location.href = checkoutUrl;
       } else {
         setForm(initialForm);
         const orderNumber = response.data.order.order_number;

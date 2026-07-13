@@ -23,7 +23,6 @@ import DownloadRedirect from "./pages/DownloadRedirect";
 import EbookDetails from "./pages/EbookDetails";
 import Home from "./pages/Home";
 import OrderSuccess from "./pages/OrderSuccess";
-import PaymobReturn from "./pages/PaymobReturn";
 import ProductPage from "./pages/ProductPage";
 import Shop from "./pages/Shop";
 
@@ -60,7 +59,6 @@ export default function App() {
           <Route path="/cart" element={<Page><Cart /></Page>} />
           <Route path="/checkout" element={<Page><Checkout /></Page>} />
           <Route path="/order-success" element={<Page><OrderSuccess /></Page>} />
-          <Route path="/payment/paymob/callback" element={<Page><PaymobReturn /></Page>} />
           <Route path="/account" element={<Page><Account /></Page>} />
           <Route path="/download/:token" element={<Page><DownloadRedirect /></Page>} />
           <Route path="/admin/login" element={<AdminLogin />} />

@@ -26,9 +26,9 @@ const HMAC_FIELDS = [
 
 function requiredConfig() {
   const missing = [];
-  if (!env.paymob.apiKey) missing.push("PAYMOB_API_KEY");
+  if (!env.paymob.secretKey) missing.push("PAYMOB_SECRET_KEY");
+  if (!env.paymob.publicKey) missing.push("PAYMOB_PUBLIC_KEY");
   if (!env.paymob.integrationId) missing.push("PAYMOB_INTEGRATION_ID");
-  if (!env.paymob.iframeId) missing.push("PAYMOB_IFRAME_ID");
   if (missing.length) throw new Error(`Missing Paymob configuration: ${missing.join(", ")}`);
 }
 
@@ -66,7 +66,10 @@ function billingData(order, customer = {}) {
 async function paymobPost(path, body) {
   const response = await fetch(`${env.paymob.baseUrl}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Token ${env.paymob.secretKey}`,
+    },
     body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
@@ -80,73 +83,59 @@ async function paymobPost(path, body) {
   return data;
 }
 
-async function authenticate() {
-  requiredConfig();
-  const data = await paymobPost("/api/auth/tokens", { api_key: env.paymob.apiKey });
-  if (!data.token) throw new Error("Paymob did not return an auth token.");
-  return data.token;
-}
-
-async function createPaymobOrder(authToken, order, items = []) {
-  const amountCents = amountToCents(order.total);
-  const data = await paymobPost("/api/ecommerce/orders", {
-    auth_token: authToken,
-    delivery_needed: false,
-    amount_cents: amountCents,
-    currency: env.paymob.currency,
-    merchant_order_id: order.order_number,
-    items: items.map((item) => ({
-      name: item.product_name,
-      amount_cents: amountToCents(item.total),
-      description: item.product_name,
-      quantity: item.quantity,
-    })),
-  });
-  if (!data.id) throw new Error("Paymob did not return an order id.");
-  return data;
-}
-
 function callbackUrl() {
-  return `${env.clientUrl.replace(/\/$/, "")}/payment/paymob/callback`;
+  return `${env.apiUrl.replace(/\/$/, "")}/api/payments/paymob/callback`;
 }
 
 function webhookUrl() {
-  return `${env.apiUrl.replace(/\/$/, "")}/api/orders/paymob/webhook`;
+  return `${env.apiUrl.replace(/\/$/, "")}/api/payments/paymob/webhook`;
 }
 
-async function createPaymentKey(authToken, order, customer, paymobOrder) {
-  const data = await paymobPost("/api/acceptance/payment_keys", {
-    auth_token: authToken,
-    amount_cents: amountToCents(order.total),
-    expiration: env.paymob.paymentKeyExpiration,
-    order_id: paymobOrder.id,
-    billing_data: billingData(order, customer),
-    currency: env.paymob.currency,
-    integration_id: Number(env.paymob.integrationId),
-    lock_order_when_paid: false,
-    redirection_url: callbackUrl(),
-  });
-  if (!data.token) throw new Error("Paymob did not return a payment key.");
-  return data.token;
-}
-
-function buildIframeUrl(paymentKey) {
+function buildCheckoutUrl(clientSecret) {
   const params = new URLSearchParams({
-    payment_token: paymentKey,
-    redirect_url: callbackUrl(),
-    redirection_url: callbackUrl(),
+    publicKey: env.paymob.publicKey,
+    clientSecret,
   });
-  return `${env.paymob.baseUrl}/api/acceptance/iframes/${env.paymob.iframeId}?${params.toString()}`;
+  return `${env.paymob.baseUrl.replace(/\/$/, "")}/unifiedcheckout/?${params.toString()}`;
 }
 
-async function createHostedCheckout(order, customer, items = []) {
-  const authToken = await authenticate();
-  const paymobOrder = await createPaymobOrder(authToken, order, items);
-  const paymentKey = await createPaymentKey(authToken, order, customer, paymobOrder);
+async function createIntention(order, customer, items = []) {
+  requiredConfig();
+  const billing = billingData(order, customer);
+  const data = await paymobPost("/v1/intention/", {
+    amount: amountToCents(order.total),
+    currency: env.paymob.currency,
+    payment_methods: [Number(env.paymob.integrationId)],
+    items: items.map((item) => ({
+      name: item.product_name,
+      amount: amountToCents(item.total),
+      description: item.product_name,
+      quantity: item.quantity,
+    })),
+    billing_data: billing,
+    customer: {
+      first_name: billing.first_name,
+      last_name: billing.last_name,
+      email: order.customer_email || customer.email,
+      phone_number: order.customer_phone || customer.phone,
+    },
+    extras: {
+      merchant_order_id: order.order_number,
+      local_order_id: String(order.id),
+    },
+    special_reference: order.order_number,
+    merchant_order_id: order.order_number,
+    notification_url: webhookUrl(),
+    redirection_url: callbackUrl(),
+  });
+
+  if (!data.client_secret) throw new Error("Paymob did not return a client secret.");
   return {
-    paymentUrl: buildIframeUrl(paymentKey),
-    providerOrderId: String(paymobOrder.id),
-    paymentKey,
+    checkoutUrl: buildCheckoutUrl(data.client_secret),
+    clientSecret: data.client_secret,
+    intentionId: data.id ? String(data.id) : null,
+    providerOrderId: data.intention_order_id || data.order?.id || data.order_id ? String(data.intention_order_id || data.order?.id || data.order_id) : null,
+    raw: data,
   };
 }
 
@@ -196,15 +185,22 @@ function paymentStatus(payload) {
 function providerIds(payload) {
   const source = payload.obj || payload;
   return {
-    providerOrderId: valueAt(source, "order.id") || valueAt(source, "order") || valueAt(source, "order_id"),
+    providerOrderId: valueAt(source, "order.id") || valueAt(source, "order") || valueAt(source, "order_id") || valueAt(source, "intention_order_id"),
     providerTransactionId: valueAt(source, "id") || valueAt(source, "transaction_id"),
-    merchantOrderId: valueAt(source, "order.merchant_order_id") || valueAt(source, "merchant_order_id") || payload.merchant_order_id,
+    intentionId: valueAt(source, "intention.id") || valueAt(source, "intention_id") || valueAt(source, "payment_key_claims.intention_id"),
+    merchantOrderId:
+      valueAt(source, "order.merchant_order_id") ||
+      valueAt(source, "merchant_order_id") ||
+      valueAt(source, "special_reference") ||
+      valueAt(source, "extras.merchant_order_id") ||
+      valueAt(source, "payment_key_claims.extra.merchant_order_id") ||
+      payload.merchant_order_id,
   };
 }
 
 module.exports = {
   amountToCents,
-  createHostedCheckout,
+  createIntention,
   callbackUrl,
   paymentStatus,
   providerIds,
